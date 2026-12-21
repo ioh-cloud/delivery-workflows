@@ -6,7 +6,9 @@ unreviewed member push from acquiring production publishing authority.
 """
 import json
 import os
+import re
 import urllib.request
+from urllib.parse import urlsplit
 
 OWNER_ID = 177597577
 LEAD_ID = 19551404
@@ -43,11 +45,26 @@ def authorize(app, context, associated_prs, reviews_by_pr):
 
 
 def api(path):
-    req = urllib.request.Request('https://api.github.com/' + path, headers={
-        'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
-        'Accept': 'application/vnd.github+json', 'User-Agent': 'ioh-delivery'})
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return json.load(response)
+    url='https://api.github.com/' + path
+    collected=[]
+    for _ in range(100):
+        parsed=urlsplit(url)
+        if parsed.scheme!='https' or parsed.netloc!='api.github.com':
+            raise ValueError('Unexpected GitHub API pagination origin')
+        req = urllib.request.Request(url, headers={
+            'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+            'Accept': 'application/vnd.github+json', 'User-Agent': 'ioh-delivery'})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            value=json.load(response)
+            link=response.headers.get('Link','')
+        if not isinstance(value,list):
+            if collected:raise ValueError('Unexpected paginated API result')
+            return value
+        collected.extend(value)
+        next_page=re.search(r'<([^>]+)>; rel="next"',link)
+        if not next_page:return collected
+        url=next_page.group(1)
+    raise ValueError('GitHub API pagination limit reached')
 
 
 def main():
