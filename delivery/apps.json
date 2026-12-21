@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "project_id": "genai-sandbox-test",
+  "project_number": "935196639923",
+  "workload_identity_provider": "projects/935196639923/locations/global/workloadIdentityPools/ioh-delivery/providers/ioh-cloud-github",
+  "release_bucket": "ioh-delivery-releases-935196639923",
+  "apps": {
+    "lontara": {
+      "repository": "ioh-cloud/lontara",
+      "repository_id": 1223047868,
+      "publisher": "ioh-publish-lontara@genai-sandbox-test.iam.gserviceaccount.com",
+      "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-lontara",
+      "services": {
+        "backend": {
+          "context": "services/lontara-be"
+        },
+        "frontend": {
+          "context": "services/lontara-fe",
+          "build_args": {
+            "VITE_ENVIRONMENT": "Production",
+            "VITE_API_BE_URL": "https://lontara.iohtechco.com",
+            "VITE_WEBSOCKET_URL": "wss://lontara.iohtechco.com/ws",
+            "VITE_USE_MOCK_DASHBOARD": "false"
+          },
+          "secret_build_args": {
+            "VITE_WEBSOCKET_SECRET_KEY": "LONTARA_VITE_WEBSOCKET_SECRET_KEY"
+          }
+        },
+        "ai-engine": {
+          "context": "services/lontara-ai-engine"
+        }
+      }
+    },
+    "ranu": {
+      "repository": "ioh-cloud/ranu",
+      "repository_id": 1289736831,
+      "publisher": "ioh-publish-ranu@genai-sandbox-test.iam.gserviceaccount.com",
+      "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-ranu",
+      "services": {
+        "backend": {
+          "context": "backend/api-gateway"
+        },
+        "frontend": {
+          "context": "frontend/web-ui"
+        }
+      }
+    },
+    "tando": {
+      "repository": "ioh-cloud/tando",
+      "repository_id": 1378399453,
+      "publisher": "ioh-publish-tando@genai-sandbox-test.iam.gserviceaccount.com",
+      "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-tando",
+      "services": {
+        "backend": {
+          "context": "portal/backend",
+          "runtime_service": "tando-backend"
+        },
+        "frontend": {
+          "context": "portal/frontend",
+          "runtime_service": "tando-frontend"
+        }
+      }
+    }
+  }
+}
