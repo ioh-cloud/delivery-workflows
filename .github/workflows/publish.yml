@@ -1,0 +1,201 @@
+name: IOH publish release candidate
+
+# Trusted reusable workflow. Application repositories call it from their main
+# push pipeline, pinned to a full commit SHA. Cloud federation only accepts this
+# file at explicitly allowed revisions (job_workflow_ref), the main ref and the
+# numeric owner/repository IDs. Application code never chooses registry,
+# identity, service set or the authorization policy revision.
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: lontara, ranu or tando
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: ioh-publish-${{ inputs.app }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      trusted_sha: ${{ steps.trusted.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      authorization: ${{ steps.policy.outputs.authorization }}
+      tree: ${{ steps.tree.outputs.tree }}
+      provider: ${{ steps.plan.outputs.provider }}
+      publisher: ${{ steps.plan.outputs.publisher }}
+    steps:
+      - name: Resolve trusted workflow revision from the signed job identity
+        id: trusted
+        run: |
+          python3 - <<'EOF'
+          import base64, json, os, re, urllib.request
+          req = urllib.request.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=ioh-delivery-introspection',
+                                       headers={'Authorization': 'bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          token = json.load(urllib.request.urlopen(req, timeout=30))['value']
+          payload = token.split('.')[1]; payload += '=' * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          ref, sha = claims['job_workflow_ref'], claims['job_workflow_sha']
+          if not ref.startswith('ioh-cloud/delivery-workflows/.github/workflows/publish.yml@') or not re.fullmatch('[0-9a-f]{40}', sha):
+              raise SystemExit('Untrusted publishing workflow identity')
+          if claims['repository_owner_id'] != '177597577':
+              raise SystemExit('Unexpected repository owner')
+          print('Trusted workflow', ref, sha)
+          open(os.environ['GITHUB_OUTPUT'], 'a').write(f'sha={sha}\n')
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ioh-cloud/delivery-workflows
+          ref: ${{ steps.trusted.outputs.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: app
+          persist-credentials: false
+      - name: Record source tree
+        id: tree
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "tree=$(git -C app rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Authorize production candidate
+        id: policy
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_APP: ${{ inputs.app }}
+        run: python3 -m delivery.policy
+      - name: Plan builds from trusted catalog
+        id: plan
+        working-directory: trusted
+        env:
+          DELIVERY_APP: ${{ inputs.app }}
+        run: |
+          python3 -m delivery.release plan
+          python3 - <<'EOF'
+          import json, os
+          c = json.load(open('delivery/apps.json'))
+          app = c['apps'][os.environ['DELIVERY_APP']]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"provider={c['workload_identity_provider']}\npublisher={app['publisher']}\n")
+          EOF
+
+  build:
+    needs: authorize
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.authorize.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ioh-cloud/delivery-workflows
+          ref: ${{ needs.authorize.outputs.trusted_sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: app
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: gcp
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ needs.authorize.outputs.provider }}
+          service_account: ${{ needs.authorize.outputs.publisher }}
+          token_format: access_token
+          create_credentials_file: false
+      - name: Registry login
+        env:
+          TOKEN: ${{ steps.gcp.outputs.access_token }}
+        run: printf '%s' "$TOKEN" | docker login -u oauth2accesstoken --password-stdin https://asia-southeast2-docker.pkg.dev
+      - name: Build or reuse tree image
+        working-directory: trusted
+        env:
+          DELIVERY_APP: ${{ inputs.app }}
+          SOURCE_TREE: ${{ needs.authorize.outputs.tree }}
+          APP_CHECKOUT: ${{ github.workspace }}/app
+          DELIVERY_SECRETS: ${{ toJSON(secrets) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/image"
+          python3 -m delivery.release build "${{ matrix.service }}" "$RUNNER_TEMP/image/image.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.service }}
+          path: ${{ runner.temp }}/image/image.json
+          retention-days: 7
+
+  publish:
+    needs: [authorize, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ioh-cloud/delivery-workflows
+          ref: ${{ needs.authorize.outputs.trusted_sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: app
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create verified source bundle
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C app bundle create "$RUNNER_TEMP/source.bundle" HEAD
+          git -C app bundle verify "$RUNNER_TEMP/source.bundle"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+      - name: Assemble candidate
+        working-directory: trusted
+        env:
+          DELIVERY_APP: ${{ inputs.app }}
+          SOURCE_TREE: ${{ needs.authorize.outputs.tree }}
+          DELIVERY_AUTHORIZATION: ${{ needs.authorize.outputs.authorization }}
+        run: python3 -m delivery.release candidate "$RUNNER_TEMP/images" "$RUNNER_TEMP/candidate.json"
+      - id: gcp
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ needs.authorize.outputs.provider }}
+          service_account: ${{ needs.authorize.outputs.publisher }}
+          token_format: access_token
+          create_credentials_file: false
+      - name: Publish create-only release objects
+        working-directory: trusted
+        env:
+          DELIVERY_APP: ${{ inputs.app }}
+          DELIVERY_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+        run: python3 -m delivery.release upload "$RUNNER_TEMP/source.bundle" "$RUNNER_TEMP/candidate.json"
+      - name: Summary
+        run: |
+          {
+            echo "### Release candidate published"
+            echo "Commit \`$GITHUB_SHA\`, run \`$GITHUB_RUN_ID\`."
+            echo "Production deployment is performed by the host broker only after independent staging evidence."
+            echo '```json'; cat "$RUNNER_TEMP/candidate.json"; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
