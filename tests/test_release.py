@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from delivery import release
 
@@ -78,6 +79,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(result['reused'])
             self.assertIn(f'org.opencontainers.image.revision={COMMIT}', calls[1])
             self.assertIn(f'{REG}/backend:tree-{TREE}', calls[1])
+            # Ranu's API needs repository folders outside its own directory.
+            self.assertEqual(calls[1][-1], str(Path(tmp).resolve()))
+            self.assertTrue(calls[1][calls[1].index('--file') + 1].endswith('/backend/api-gateway/Dockerfile.release'))
+
+    def test_build_context_cannot_escape_the_checkout(self):
+        spec = release.CATALOG['apps']['ranu']['services']['backend']
+        with mock.patch.dict(spec, context='../other'), self.assertRaisesRegex(ValueError, 'escapes'):
+            release.build('ranu', 'backend', TREE, COMMIT, '/tmp/checkout', {}, run=lambda *a, **k: SimpleNamespace(returncode=1, stdout=''))
 
     def test_candidate_is_dev_only(self):
         images = {s: f'{REG}/{s}@sha256:' + 'e' * 64 for s in ['backend', 'frontend']}
