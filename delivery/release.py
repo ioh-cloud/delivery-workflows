@@ -88,8 +88,9 @@ def build(app, service, tree, commit, workdir, secrets, run=subprocess.run):
     if digest:
         return {'service': service, 'image': ref.rsplit(':', 1)[0] + '@' + digest, 'reused': True}
     spec = app_entry(app)['services'][service]
+    root = Path(workdir).resolve()
     context = Path(workdir, spec['context']).resolve()
-    if Path(workdir).resolve() not in context.parents:
+    if context != root and root not in context.parents:
         raise ValueError('Build context escapes the checkout')
     metadata = Path(os.environ.get('RUNNER_TEMP', '/tmp'), f'{service}-metadata.json')
     cmd = ['docker', 'buildx', 'build', '--push', '--provenance=false',

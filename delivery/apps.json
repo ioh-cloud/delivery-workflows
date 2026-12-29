@@ -44,7 +44,8 @@
       "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-ranu",
       "services": {
         "backend": {
-          "context": "backend/api-gateway"
+          "context": ".",
+          "dockerfile": "backend/api-gateway/Dockerfile.release"
         },
         "frontend": {
           "context": "frontend/web-ui"
