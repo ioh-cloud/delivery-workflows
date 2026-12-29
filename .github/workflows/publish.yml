@@ -133,7 +133,6 @@ jobs:
           DELIVERY_APP: ${{ inputs.app }}
           SOURCE_TREE: ${{ needs.authorize.outputs.tree }}
           APP_CHECKOUT: ${{ github.workspace }}/app
-          DELIVERY_SECRETS: ${{ toJSON(secrets) }}
         run: |
           mkdir -p "$RUNNER_TEMP/image"
           python3 -m delivery.release build "${{ matrix.service }}" "$RUNNER_TEMP/image/image.json"
