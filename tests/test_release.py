@@ -40,12 +40,10 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.image_ref('ranu', 'backend', 'main')
 
-    def test_secret_build_arg_required(self):
-        with self.assertRaises(ValueError):
-            release.build_args('lontara', 'frontend', {})
-        pairs = dict(release.build_args('lontara', 'frontend', {'LONTARA_VITE_WEBSOCKET_SECRET_KEY': 'x'}))
-        self.assertEqual(pairs['VITE_WEBSOCKET_SECRET_KEY'], 'x')
-        self.assertEqual(pairs['VITE_API_BE_URL'], 'https://lontara.iohtechco.com')
+    def test_images_are_built_without_environment_settings(self):
+        for app, entry in release.CATALOG['apps'].items():
+            for service, spec in entry['services'].items():
+                self.assertLessEqual(set(spec), {'context', 'dockerfile', 'runtime_service'}, f'{app}/{service}')
 
     def test_existing_tree_image_is_reused_not_rebuilt(self):
         calls = []
@@ -53,7 +51,7 @@ class ReleaseTests(unittest.TestCase):
         def run(cmd, **kw):
             calls.append(cmd)
             return SimpleNamespace(returncode=0, stdout=json.dumps({'digest': 'sha256:' + 'c' * 64}))
-        result = release.build('ranu', 'backend', TREE, COMMIT, '/tmp', {}, run=run)
+        result = release.build('ranu', 'backend', TREE, COMMIT, '/tmp', run=run)
         self.assertTrue(result['reused'])
         self.assertEqual(result['image'], f'{REG}/backend@sha256:' + 'c' * 64)
         self.assertEqual(len(calls), 1)
@@ -72,7 +70,7 @@ class ReleaseTests(unittest.TestCase):
             import os
             old = os.environ.get('RUNNER_TEMP'); os.environ['RUNNER_TEMP'] = tmp
             try:
-                result = release.build('ranu', 'backend', TREE, COMMIT, tmp, {}, run=run)
+                result = release.build('ranu', 'backend', TREE, COMMIT, tmp, run=run)
             finally:
                 if old is None: os.environ.pop('RUNNER_TEMP')
                 else: os.environ['RUNNER_TEMP'] = old
@@ -86,7 +84,7 @@ class ReleaseTests(unittest.TestCase):
     def test_build_context_cannot_escape_the_checkout(self):
         spec = release.CATALOG['apps']['ranu']['services']['backend']
         with mock.patch.dict(spec, context='../other'), self.assertRaisesRegex(ValueError, 'escapes'):
-            release.build('ranu', 'backend', TREE, COMMIT, '/tmp/checkout', {}, run=lambda *a, **k: SimpleNamespace(returncode=1, stdout=''))
+            release.build('ranu', 'backend', TREE, COMMIT, '/tmp/checkout', run=lambda *a, **k: SimpleNamespace(returncode=1, stdout=''))
 
     def test_candidate_is_dev_only(self):
         images = {s: f'{REG}/{s}@sha256:' + 'e' * 64 for s in ['backend', 'frontend']}
@@ -129,8 +127,11 @@ class ReleaseTests(unittest.TestCase):
             release.object_names('ranu', '../releases')
 
     def test_blocked_application_cannot_be_planned(self):
-        with self.assertRaisesRegex(ValueError, 'blocked'):
-            release.plan('lontara', 'ioh-cloud/lontara', 1223047868)
+        with mock.patch.dict(release.CATALOG['apps']['lontara'], blocked='reason'):
+            with self.assertRaisesRegex(ValueError, 'blocked'):
+                release.plan('lontara', 'ioh-cloud/lontara', 1223047868)
+        self.assertEqual({m['service'] for m in release.plan('lontara', 'ioh-cloud/lontara', 1223047868)},
+                         {'backend', 'frontend', 'ai-engine'})
 
 
 if __name__ == '__main__':

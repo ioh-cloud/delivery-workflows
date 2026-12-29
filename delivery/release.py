@@ -59,18 +59,6 @@ def image_ref(app, service, tree):
     return f"{entry['registry']}/{service}:tree-{tree}"
 
 
-def build_args(app, service, secrets):
-    """Return (name, value) pairs. Secret values are never printed."""
-    spec = app_entry(app)['services'][service]
-    pairs = sorted(spec.get('build_args', {}).items())
-    for arg, secret_name in sorted(spec.get('secret_build_args', {}).items()):
-        value = secrets.get(secret_name)
-        if not isinstance(value, str) or not value:
-            raise ValueError(f'Required repository secret {secret_name} is missing')
-        pairs.append((arg, value))
-    return pairs
-
-
 def existing_digest(ref, run=subprocess.run):
     result = run(['docker', 'buildx', 'imagetools', 'inspect', ref, '--format', '{{json .Manifest}}'],
                  capture_output=True, text=True)
@@ -82,7 +70,7 @@ def existing_digest(ref, run=subprocess.run):
     return digest
 
 
-def build(app, service, tree, commit, workdir, secrets, run=subprocess.run):
+def build(app, service, tree, commit, workdir, run=subprocess.run):
     ref = image_ref(app, service, tree)
     digest = existing_digest(ref, run)
     if digest:
@@ -99,8 +87,6 @@ def build(app, service, tree, commit, workdir, secrets, run=subprocess.run):
            '--label', f'org.opencontainers.image.revision={commit}',
            '--label', f'io.ioh.source-tree={tree}',
            '--label', f"org.opencontainers.image.source=https://github.com/{app_entry(app)['repository']}"]
-    for name, value in build_args(app, service, secrets):
-        cmd += ['--build-arg', f'{name}={value}']
     cmd.append(str(context))
     result = run(cmd)
     if result.returncode != 0:
@@ -175,8 +161,7 @@ def main(argv):
         print(json.dumps(matrix))
         _output('matrix', json.dumps({'include': matrix}, separators=(',', ':')))
     elif argv[0] == 'build':
-        secrets = json.loads(env.get('DELIVERY_SECRETS') or '{}')
-        result = build(app, argv[1], env['SOURCE_TREE'], env['GITHUB_SHA'], env['APP_CHECKOUT'], secrets)
+        result = build(app, argv[1], env['SOURCE_TREE'], env['GITHUB_SHA'], env['APP_CHECKOUT'])
         print(json.dumps(result))
         Path(argv[2]).write_text(json.dumps(result))
     elif argv[0] == 'candidate':

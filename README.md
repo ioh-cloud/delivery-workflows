@@ -49,8 +49,9 @@ active until the cloud identities below exist and applications add their callers
   and open the main PR from it. Use a merge commit, not squash, so histories stay related.
 - If a main PR was merged too early, promotion fails. After observation completes the
   lead re-runs the failed workflow; that re-run is the sign-off.
-- Lontara is `blocked` in the catalog: its frontend compiles production URLs and a
-  websocket key into public JavaScript, so one image cannot serve both environments.
+- Builds take no arguments or secrets: one image must serve dev and production, so
+  addresses and keys belong in each environment's runtime settings. An application that
+  cannot meet this gets a `blocked` reason in the catalog and is refused.
 
 ## Cloud identity requirements
 
