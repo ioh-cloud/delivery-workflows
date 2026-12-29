@@ -14,10 +14,20 @@ class WorkflowHygieneTests(unittest.TestCase):
                     self.assertRegex(match.group(1), r'@[0-9a-f]{40}$', f'{path.name}: {line.strip()}')
 
     def test_publish_defaults_to_no_permissions_and_never_runs_on_pull_requests(self):
-        text = Path(WORKFLOWS[0].parent, 'publish.yml').read_text()
-        self.assertIn('permissions: {}', text)
-        self.assertNotIn('pull_request_target', text)
-        self.assertIn('workflow_call:', text)
+        for name in ['publish.yml', 'promote.yml']:
+            text = Path(WORKFLOWS[0].parent, name).read_text()
+            self.assertIn('permissions: {}', text)
+            self.assertNotIn('pull_request', text.replace('pull-requests', ''))
+            self.assertIn('workflow_call:', text)
+            self.assertIn(f'/.github/workflows/{name}@', text)
+
+    def test_stages_use_separate_identities_and_promotion_never_builds(self):
+        publish, promote = (Path(WORKFLOWS[0].parent, n).read_text() for n in ['publish.yml', 'promote.yml'])
+        self.assertIn('DELIVERY_STAGE: dev', publish)
+        self.assertNotIn('promoter', publish)
+        self.assertIn('DELIVERY_STAGE: production', promote)
+        self.assertNotIn('publisher', promote)
+        self.assertNotIn('docker', promote)
 
 
 if __name__ == '__main__':

@@ -15,7 +15,7 @@ AUTH = {'kind': 'owner-change-exception', 'lead_id': 19551404, 'pr': 30}
 
 
 def ctx(**kw):
-    base = dict(repository='ioh-cloud/ranu', repository_id='1289736831', commit=COMMIT, tree=TREE, run_id='42')
+    base = dict(repository='ioh-cloud/ranu', repository_id='1289736831', commit=COMMIT, tree=TREE, run_id='42', workflow_sha='9' * 40)
     base.update(kw)
     return base
 
@@ -79,11 +79,12 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(f'org.opencontainers.image.revision={COMMIT}', calls[1])
             self.assertIn(f'{REG}/backend:tree-{TREE}', calls[1])
 
-    def test_candidate_matches_executor_schema(self):
+    def test_candidate_is_dev_only(self):
         images = {s: f'{REG}/{s}@sha256:' + 'e' * 64 for s in ['backend', 'frontend']}
         c = release.candidate('ranu', ctx(), images, AUTH, created_at='2026-12-21T00:00:00Z')
         self.assertEqual(set(c), {'schema_version', 'application', 'environment', 'repository_id', 'source_commit',
-                                  'source_tree', 'pipeline_run_id', 'images', 'config_version', 'authorization', 'created_at'})
+                                  'source_tree', 'pipeline_run_id', 'images', 'workflow_sha', 'authorization', 'created_at'})
+        self.assertEqual(c['environment'], 'dev')
         self.assertEqual(c['pipeline_run_id'], 42)
 
     def test_candidate_rejects_foreign_registry_tag_or_missing_service(self):
@@ -106,15 +107,21 @@ class ReleaseTests(unittest.TestCase):
             seen.append(req.full_url)
             raise urllib.error.HTTPError(req.full_url, 412, 'precondition', {}, io.BytesIO(b''))
         with self.assertRaises(FileExistsError):
-            release.upload('bkt', 'releases/ranu/000000000042/candidate.json', b'{}', 't', 'application/json', opener)
+            release.upload('bkt', f'candidates/ranu/{COMMIT}/candidate.json', b'{}', 't', 'application/json', opener)
         self.assertIn('ifGenerationMatch=0', seen[0])
 
     def test_upload_rejects_other_prefixes(self):
         with self.assertRaises(ValueError):
-            release.upload('bkt', 'evidence/ranu/1.json', b'{}', 't', 'application/json', lambda *a, **k: None)
+            release.upload('bkt', f'evidence/ranu/{COMMIT}.json', b'{}', 't', 'application/json', lambda *a, **k: None)
 
-    def test_object_names_sort_by_run(self):
-        self.assertLess(release.object_names('ranu', 9)['candidate'], release.object_names('ranu', 10)['candidate'])
+    def test_object_names_require_a_full_commit(self):
+        self.assertEqual(release.object_names('ranu', COMMIT)['candidate'], f'candidates/ranu/{COMMIT}/candidate.json')
+        with self.assertRaises(ValueError):
+            release.object_names('ranu', '../releases')
+
+    def test_blocked_application_cannot_be_planned(self):
+        with self.assertRaisesRegex(ValueError, 'blocked'):
+            release.plan('lontara', 'ioh-cloud/lontara', 1223047868)
 
 
 if __name__ == '__main__':

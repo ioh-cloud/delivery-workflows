@@ -15,26 +15,59 @@ revision and cloud federation condition together.
 
 Run offline tests with `python3 -m unittest discover -s tests -v`.
 
-## Release candidate publishing
+## Delivery flow
 
-`.github/workflows/publish.yml` is the trusted reusable workflow that application
-repositories call on a main push, pinned to a full commit SHA. It:
+Feature PR -> `dev` -> 48-72 hours on the dev environment -> PR to `main` -> production.
+Images are built once, from `dev`, and the same digests are promoted. Nothing here is
+active until the cloud identities below exist and applications add their callers.
 
-1. reads its own revision from the signed OIDC `job_workflow_sha` claim and checks
-   out this repository at exactly that revision (callers cannot choose policy code);
-2. authorizes the exact main commit with `delivery/policy.py`;
-3. builds each service listed in `delivery/apps.json` natively from the application
-   Dockerfile, tagged by git tree (`tree-<sha>`, immutable), or reuses the existing
-   image for an identical tree;
-4. publishes a create-only `source.bundle` and `candidate.json` (exact digests) to
-   `gs://ioh-delivery-releases-935196639923/releases/<app>/<run>/`.
+### `publish.yml`, called on a `dev` push
 
-Google Cloud access is keyless (Workload Identity Federation). The provider only
-accepts the `ioh-cloud` owner ID, the three application repository IDs, the
-`refs/heads/main` ref, a push event and this workflow at explicitly allowed
-revisions. Each publisher service account can write only its own registry and
-release prefix. Updating this workflow therefore requires: merge here, add the new
-SHA to the provider condition, then bump the pinned SHA in the application callers.
+1. Reads its own revision from the signed OIDC `job_workflow_sha` claim and checks
+   out this repository at exactly that revision (callers cannot choose policy code).
+2. Authorizes the merged PR with `delivery/policy.py`.
+3. Builds each service in `delivery/apps.json`, tagged by git tree (`tree-<sha>`,
+   immutable), or reuses the image of an identical tree.
+4. Writes create-only `candidates/<app>/<dev commit>/{source.bundle,candidate.json}`.
 
-This workflow does not deploy. Host brokers deploy a candidate only after
-independent staging evidence. See `ioh-cloud/delivery-executor`.
+### `promote.yml`, called on a `main` push
+
+1. Authorizes the merged main PR. Its **head commit names the candidate**.
+2. Requires the main tree to equal the candidate tree. A hotfix or conflict
+   resolution on main is new content and needs a new observed candidate.
+3. Requires `evidence/<app>/<dev commit>.json` covering the exact candidate bytes:
+   at least 48 hours, no failed samples, no gap over 10 minutes, functional checks passed.
+4. Requires lead sign-off after the observation ended.
+5. Writes create-only `releases/<app>/<run>/release.json`. The host broker in
+   `ioh-cloud/delivery-executor` repeats the checks before deploying.
+
+### Working rules
+
+- Direct pushes to `dev` or `main` never qualify, including the lead's. The recorded
+  owner-change exception covers PRs authored and merged by the lead.
+- `dev` keeps moving during observation. Cut `release/<name>` at the observed commit
+  and open the main PR from it. Use a merge commit, not squash, so histories stay related.
+- If a main PR was merged too early, promotion fails. After observation completes the
+  lead re-runs the failed workflow; that re-run is the sign-off.
+- Lontara is `blocked` in the catalog: its frontend compiles production URLs and a
+  websocket key into public JavaScript, so one image cannot serve both environments.
+
+## Cloud identity requirements
+
+Access is keyless. Two providers in the `ioh-delivery` pool keep the stages apart:
+
+| Provider | Accepts | `attribute.delivery` | Identity | May |
+| --- | --- | --- | --- | --- |
+| `ioh-cloud-github-dev` | `refs/heads/dev`, `publish.yml@<sha>` | `<repository_id>-dev` | `ioh-publish-<app>` | write own registry, create `candidates/<app>/` |
+| `ioh-cloud-github-main` | `refs/heads/main`, `promote.yml@<sha>` | `<repository_id>-main` | `ioh-promote-<app>` | read `candidates/<app>/` and `evidence/<app>/`, create `releases/<app>/` |
+
+Both conditions also require owner ID `177597577`, an allowed repository ID and a push
+event. Bind each service account to its `attribute.delivery` value. Never bind on
+`repository_id` alone: that would let the dev provider use the promotion identity.
+Neither identity may write `evidence/`; only the dev environment's observer may.
+
+The existing `ioh-publish-*` accounts can currently create under `releases/`. That grant
+must move to `candidates/` before activation.
+
+Updating a workflow requires: merge here, add the new SHA to the provider condition,
+then bump the pinned SHA in the application callers.

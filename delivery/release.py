@@ -1,11 +1,12 @@
 """Build and publish an immutable release candidate for one IOH application.
 
 Runs only inside the trusted reusable workflow, after delivery.policy has
-authorized the exact main commit. The catalog in apps.json, not the calling
+authorized the exact dev commit. The catalog in apps.json, not the calling
 application repository, decides registry, identity and service set.
 
 Images are tagged by git tree, so an identical tree is never rebuilt and the
-artefact proven on staging is the one promoted to production.
+artefact observed on dev is the one promoted to production. Publishing a
+candidate grants no production authority; see delivery.promote.
 """
 import json
 import os
@@ -35,8 +36,15 @@ def app_entry(app, repository=None, repository_id=None):
     return entry
 
 
+def require_active(app):
+    reason = app_entry(app).get('blocked')
+    if reason:
+        raise ValueError(f'{app} delivery is blocked: {reason}')
+
+
 def plan(app, repository, repository_id):
     entry = app_entry(app, repository, repository_id)
+    require_active(app)
     return [{'service': name, 'context': spec['context'],
              'dockerfile': spec.get('dockerfile', 'Dockerfile')}
             for name, spec in sorted(entry['services'].items())]
@@ -104,7 +112,7 @@ def build(app, service, tree, commit, workdir, secrets, run=subprocess.run):
 
 def candidate(app, context, images, authorization, created_at=None):
     entry = app_entry(app, context['repository'], context['repository_id'])
-    for field in ['commit', 'tree']:
+    for field in ['commit', 'tree', 'workflow_sha']:
         if not HEX40.fullmatch(context[field]):
             raise ValueError('Invalid source identity')
     if set(images) != set(entry['services']):
@@ -117,25 +125,28 @@ def candidate(app, context, images, authorization, created_at=None):
         raise ValueError('Valid lead authorization is required')
     run_id = int(context['run_id'])
     return {
-        'schema_version': 1, 'application': app, 'environment': 'production',
+        'schema_version': 2, 'application': app, 'environment': 'dev',
         'repository_id': entry['repository_id'], 'source_commit': context['commit'],
         'source_tree': context['tree'], 'pipeline_run_id': run_id,
         'images': dict(sorted(images.items())),
-        'config_version': f'host-runtime:{app}',
+        'workflow_sha': context['workflow_sha'],
         'authorization': authorization,
         'created_at': created_at or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
 
 
-def object_names(app, run_id):
-    run_id = int(run_id)
-    base = f'releases/{app}/{run_id:012d}'
+def object_names(app, commit):
+    app_entry(app)
+    if not HEX40.fullmatch(commit):
+        raise ValueError('Invalid source commit')
+    base = f'candidates/{app}/{commit}'
     return {'bundle': f'{base}/source.bundle', 'candidate': f'{base}/candidate.json'}
 
 
 def upload(bucket, name, data, token, content_type, opener=urllib.request.urlopen):
     """Create-only upload. An existing object is never overwritten."""
-    if not re.fullmatch(r'releases/(lontara|ranu|tando)/[0-9]{12}/(source\.bundle|candidate\.json)', name):
+    if not re.fullmatch(r'candidates/(lontara|ranu|tando)/[0-9a-f]{40}/(source\.bundle|candidate\.json)'
+                        r'|releases/(lontara|ranu|tando)/[0-9]{12}/release\.json', name):
         raise ValueError('Unexpected release object name')
     url = ('https://storage.googleapis.com/upload/storage/v1/b/' + urllib.parse.quote(bucket, safe='') +
            '/o?uploadType=media&ifGenerationMatch=0&name=' + urllib.parse.quote(name, safe=''))
@@ -173,23 +184,24 @@ def main(argv):
             item = json.loads(path.read_text())
             images[item['service']] = item['image']
         context = {'repository': env['GITHUB_REPOSITORY'], 'repository_id': env['GITHUB_REPOSITORY_ID'],
-                   'commit': env['GITHUB_SHA'], 'tree': env['SOURCE_TREE'], 'run_id': env['GITHUB_RUN_ID']}
+                   'commit': env['GITHUB_SHA'], 'tree': env['SOURCE_TREE'], 'run_id': env['GITHUB_RUN_ID'],
+                   'workflow_sha': env['TRUSTED_SHA']}
         result = candidate(app, context, images, json.loads(env['DELIVERY_AUTHORIZATION']))
         Path(argv[2]).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
         print(json.dumps(result, indent=2, sort_keys=True))
     elif argv[0] == 'upload':
-        names = object_names(app, env['GITHUB_RUN_ID'])
+        names = object_names(app, env['GITHUB_SHA'])
         token = env['DELIVERY_ACCESS_TOKEN']
         bucket = CATALOG['release_bucket']
         try:
             upload(bucket, names['bundle'], Path(argv[1]).read_bytes(), token, 'application/octet-stream')
         except FileExistsError:
-            print('Source bundle already published for this run attempt; keeping the original')
+            print('Source bundle already published for this commit; keeping the original')
         try:
             generation = upload(bucket, names['candidate'], Path(argv[2]).read_bytes(), token, 'application/json')
             print(f"Published gs://{bucket}/{names['candidate']} generation {generation}")
         except FileExistsError:
-            print('Candidate already published for this run; the original is authoritative')
+            print('Candidate already published for this commit; the original is authoritative')
     else:
         raise SystemExit('unknown command')
 

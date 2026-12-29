@@ -1,8 +1,8 @@
 name: IOH publish release candidate
 
-# Trusted reusable workflow. Application repositories call it from their main
+# Trusted reusable workflow. Application repositories call it from their dev
 # push pipeline, pinned to a full commit SHA. Cloud federation only accepts this
-# file at explicitly allowed revisions (job_workflow_ref), the main ref and the
+# file at explicitly allowed revisions (job_workflow_ref), the dev ref and the
 # numeric owner/repository IDs. Application code never chooses registry,
 # identity, service set or the authorization policy revision.
 
@@ -70,12 +70,13 @@ jobs:
         run: |
           test "$(git -C app rev-parse HEAD)" = "$GITHUB_SHA"
           echo "tree=$(git -C app rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - name: Authorize production candidate
+      - name: Authorize dev candidate
         id: policy
         working-directory: trusted
         env:
           GH_TOKEN: ${{ github.token }}
           DELIVERY_APP: ${{ inputs.app }}
+          DELIVERY_STAGE: dev
         run: python3 -m delivery.policy
       - name: Plan builds from trusted catalog
         id: plan
@@ -89,7 +90,7 @@ jobs:
           c = json.load(open('delivery/apps.json'))
           app = c['apps'][os.environ['DELIVERY_APP']]
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write(f"provider={c['workload_identity_provider']}\npublisher={app['publisher']}\n")
+              out.write(f"provider={c['providers']['dev']}\npublisher={app['publisher']}\n")
           EOF
 
   build:
@@ -177,6 +178,7 @@ jobs:
           DELIVERY_APP: ${{ inputs.app }}
           SOURCE_TREE: ${{ needs.authorize.outputs.tree }}
           DELIVERY_AUTHORIZATION: ${{ needs.authorize.outputs.authorization }}
+          TRUSTED_SHA: ${{ needs.authorize.outputs.trusted_sha }}
         run: python3 -m delivery.release candidate "$RUNNER_TEMP/images" "$RUNNER_TEMP/candidate.json"
       - id: gcp
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
@@ -185,7 +187,7 @@ jobs:
           service_account: ${{ needs.authorize.outputs.publisher }}
           token_format: access_token
           create_credentials_file: false
-      - name: Publish create-only release objects
+      - name: Publish create-only candidate objects
         working-directory: trusted
         env:
           DELIVERY_APP: ${{ inputs.app }}
@@ -196,6 +198,6 @@ jobs:
           {
             echo "### Release candidate published"
             echo "Commit \`$GITHUB_SHA\`, run \`$GITHUB_RUN_ID\`."
-            echo "Production deployment is performed by the host broker only after independent staging evidence."
+            echo "This does not authorize production. Observe it on dev for 48-72 hours, then open a main PR whose head is this commit."
             echo '```json'; cat "$RUNNER_TEMP/candidate.json"; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

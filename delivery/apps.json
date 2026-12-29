@@ -2,14 +2,19 @@
   "schema_version": 1,
   "project_id": "genai-sandbox-test",
   "project_number": "935196639923",
-  "workload_identity_provider": "projects/935196639923/locations/global/workloadIdentityPools/ioh-delivery/providers/ioh-cloud-github",
+  "providers": {
+    "dev": "projects/935196639923/locations/global/workloadIdentityPools/ioh-delivery/providers/ioh-cloud-github-dev",
+    "production": "projects/935196639923/locations/global/workloadIdentityPools/ioh-delivery/providers/ioh-cloud-github-main"
+  },
   "release_bucket": "ioh-delivery-releases-935196639923",
   "apps": {
     "lontara": {
       "repository": "ioh-cloud/lontara",
       "repository_id": 1223047868,
       "publisher": "ioh-publish-lontara@genai-sandbox-test.iam.gserviceaccount.com",
+      "promoter": "ioh-promote-lontara@genai-sandbox-test.iam.gserviceaccount.com",
       "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-lontara",
+      "blocked": "The frontend compiles production URLs and VITE_WEBSOCKET_SECRET_KEY into public JavaScript. One image cannot serve dev and production until these become runtime configuration.",
       "services": {
         "backend": {
           "context": "services/lontara-be"
@@ -35,6 +40,7 @@
       "repository": "ioh-cloud/ranu",
       "repository_id": 1289736831,
       "publisher": "ioh-publish-ranu@genai-sandbox-test.iam.gserviceaccount.com",
+      "promoter": "ioh-promote-ranu@genai-sandbox-test.iam.gserviceaccount.com",
       "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-ranu",
       "services": {
         "backend": {
@@ -49,6 +55,7 @@
       "repository": "ioh-cloud/tando",
       "repository_id": 1378399453,
       "publisher": "ioh-publish-tando@genai-sandbox-test.iam.gserviceaccount.com",
+      "promoter": "ioh-promote-tando@genai-sandbox-test.iam.gserviceaccount.com",
       "registry": "asia-southeast2-docker.pkg.dev/genai-sandbox-test/ioh-tando",
       "services": {
         "backend": {
