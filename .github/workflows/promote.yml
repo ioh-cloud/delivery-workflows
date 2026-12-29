@@ -1,0 +1,101 @@
+name: IOH promote observed candidate
+
+# Trusted reusable workflow, called from an application main push and pinned to a
+# full commit SHA. It never builds. It authorizes production for the exact dev
+# candidate named by the approved PR head, using an identity that cannot write
+# images, candidates or evidence.
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: lontara, ranu or tando
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: ioh-promote-${{ inputs.app }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    steps:
+      - name: Resolve trusted workflow revision from the signed job identity
+        id: trusted
+        run: |
+          python3 - <<'EOF'
+          import base64, json, os, re, urllib.request
+          req = urllib.request.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=ioh-delivery-introspection',
+                                       headers={'Authorization': 'bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          token = json.load(urllib.request.urlopen(req, timeout=30))['value']
+          payload = token.split('.')[1]; payload += '=' * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          ref, sha = claims['job_workflow_ref'], claims['job_workflow_sha']
+          if not ref.startswith('ioh-cloud/delivery-workflows/.github/workflows/promote.yml@') or not re.fullmatch('[0-9a-f]{40}', sha):
+              raise SystemExit('Untrusted promotion workflow identity')
+          if claims['repository_owner_id'] != '177597577':
+              raise SystemExit('Unexpected repository owner')
+          print('Trusted workflow', ref, sha)
+          open(os.environ['GITHUB_OUTPUT'], 'a').write(f'sha={sha}\n')
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ioh-cloud/delivery-workflows
+          ref: ${{ steps.trusted.outputs.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: app
+          persist-credentials: false
+      - name: Record source tree
+        id: tree
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "tree=$(git -C app rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Authorize production promotion
+        id: policy
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_APP: ${{ inputs.app }}
+          DELIVERY_STAGE: production
+        run: python3 -m delivery.policy
+      - name: Select promotion identity from trusted catalog
+        id: identity
+        working-directory: trusted
+        env:
+          DELIVERY_APP: ${{ inputs.app }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          c = json.load(open('delivery/apps.json'))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"provider={c['providers']['production']}\npromoter={c['apps'][os.environ['DELIVERY_APP']]['promoter']}\n")
+          EOF
+      - id: gcp
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ steps.identity.outputs.provider }}
+          service_account: ${{ steps.identity.outputs.promoter }}
+          token_format: access_token
+          create_credentials_file: false
+      - name: Verify evidence and publish release
+        working-directory: trusted
+        env:
+          DELIVERY_APP: ${{ inputs.app }}
+          DELIVERY_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          DELIVERY_AUTHORIZATION: ${{ steps.policy.outputs.authorization }}
+          SOURCE_TREE: ${{ steps.tree.outputs.tree }}
+          TRUSTED_SHA: ${{ steps.trusted.outputs.sha }}
+        run: python3 -m delivery.promote "$RUNNER_TEMP/release.json"
